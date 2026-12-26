@@ -1,0 +1,17 @@
+{
+  "name": "Stewart Manor FD Santa Tracker",
+  "short_name": "Santa Run",
+  "description": "Live Santa Run fire truck tracker for Stewart Manor, NY",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#FAF9F6",
+  "theme_color": "#14362B",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
