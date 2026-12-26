@@ -1,0 +1,410 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Firehouse Tracker Console — Stewart Manor FD</title>
+  <meta name="theme-color" content="#14362B" />
+  <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <main class="tracker-page">
+    <div class="tracker-container">
+      <div class="tracker-header">
+        <div>
+          <h1>Santa Run Broadcaster</h1>
+          <p>Stewart Manor Fire Department · Crew Console</p>
+        </div>
+        <a href="/" target="_blank" class="icon-pill" style="text-decoration:none;">
+          <span>Public Map</span>
+        </a>
+      </div>
+
+      <!-- HTTPS Warning (shown if opened over plain HTTP on a non-localhost IP) -->
+      <div id="https-warning" class="warning-banner hidden">
+        <strong>HTTPS required for phone GPS:</strong> Mobile browsers block GPS on plain HTTP. Use HTTPS (e.g., Cloudflare Tunnel) when broadcasting from a phone, or use the <strong>Simulate Route</strong> button below to test locally.
+      </div>
+
+      <!-- PIN Gate -->
+      <section id="pin-panel" class="panel">
+        <div class="panel-label">Crew Authentication</div>
+        <form id="pin-form" class="input-row">
+          <input
+            id="pin-input"
+            class="text-input"
+            type="password"
+            inputmode="numeric"
+            placeholder="Enter Firehouse PIN"
+            autocomplete="off"
+            required
+          />
+          <button class="btn btn-primary" type="submit" style="height:44px;padding:0 20px;">
+            Unlock
+          </button>
+        </form>
+        <p id="pin-error" class="helper-note" style="color:var(--crimson);display:none;">
+          Incorrect PIN. Check TRACKER_PIN in your .env file.
+        </p>
+      </section>
+
+      <!-- Main Broadcast Controls (hidden until PIN verified) -->
+      <div id="console-panels" class="hidden" style="display:flex;flex-direction:column;gap:16px;">
+        <section class="panel">
+          <div class="panel-label">Live GPS Broadcast</div>
+          <button id="toggle-gps-btn" class="btn btn-crimson big-toggle" type="button">
+            Start Broadcasting Location
+          </button>
+
+          <div class="telemetry-grid">
+            <div class="telemetry-cell">
+              <div class="k">Status</div>
+              <div id="gps-state" class="v">Idle</div>
+            </div>
+            <div class="telemetry-cell">
+              <div class="k">Accuracy</div>
+              <div id="gps-acc" class="v">—</div>
+            </div>
+            <div class="telemetry-cell">
+              <div class="k">Watching</div>
+              <div id="gps-viewers" class="v">0</div>
+            </div>
+          </div>
+
+          <p id="gps-street" class="helper-note">
+            Keep this tab open and plugged into a truck charger during the run. Screen wake lock activates automatically while broadcasting.
+          </p>
+        </section>
+
+        <section class="panel">
+          <div class="panel-label">Run Status</div>
+          <div class="status-grid" id="status-buttons">
+            <button type="button" class="status-option" data-status="staging">Staging at HQ</button>
+            <button type="button" class="status-option" data-status="live">On the Route</button>
+            <button type="button" class="status-option" data-status="pitstop">Quick Pit Stop</button>
+            <button type="button" class="status-option" data-status="complete">Run Complete</button>
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-label">Family Banner Message</div>
+          <form id="announcement-form" class="input-row">
+            <input
+              id="announcement-input"
+              class="text-input"
+              type="text"
+              maxlength="200"
+              placeholder="e.g., Heading down Salisbury Ave next!"
+            />
+            <button class="btn btn-primary" type="submit" style="height:44px;padding:0 18px;">
+              Post
+            </button>
+          </form>
+        </section>
+
+        <section class="panel">
+          <div class="panel-label">Testing &amp; Reset</div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <button id="sim-btn" class="btn btn-secondary" type="button">
+              Simulate Route
+            </button>
+            <button id="clear-btn" class="btn btn-secondary" type="button">
+              Clear Trail
+            </button>
+          </div>
+          <p class="helper-note">
+            Use <strong>Simulate Route</strong> on your laptop to preview Santa driving around Stewart Manor on the public map. Click <strong>Clear Trail</strong> before the real run starts.
+          </p>
+        </section>
+      </div>
+    </div>
+    <div id="toast" class="toast" role="status"></div>
+  </main>
+
+  <script>
+    const isLocalhost = ['localhost', '127.0.0.1'].includes(window.location.hostname);
+    if (window.location.protocol !== 'https:' && !isLocalhost) {
+      document.getElementById('https-warning').classList.remove('hidden');
+    }
+
+    const pinPanel = document.getElementById('pin-panel');
+    const consolePanels = document.getElementById('console-panels');
+    const pinForm = document.getElementById('pin-form');
+    const pinInput = document.getElementById('pin-input');
+    const pinError = document.getElementById('pin-error');
+    const toggleGpsBtn = document.getElementById('toggle-gps-btn');
+    const gpsStateEl = document.getElementById('gps-state');
+    const gpsAccEl = document.getElementById('gps-acc');
+    const gpsViewersEl = document.getElementById('gps-viewers');
+    const gpsStreetEl = document.getElementById('gps-street');
+    const statusButtons = document.querySelectorAll('.status-option');
+    const announcementForm = document.getElementById('announcement-form');
+    const announcementInput = document.getElementById('announcement-input');
+    const simBtn = document.getElementById('sim-btn');
+    const clearBtn = document.getElementById('clear-btn');
+    const toastEl = document.getElementById('toast');
+
+    let trackerPin = sessionStorage.getItem('smfd_pin') || '';
+    let watchId = null;
+    let wakeLock = null;
+    let lastSentAt = 0;
+    let simTimer = null;
+
+    let toastTimer = null;
+    function showToast(msg) {
+      toastEl.textContent = msg;
+      toastEl.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => toastEl.classList.remove('show'), 2600);
+    }
+
+    async function apiPost(path, payload = {}) {
+      const res = await fetch(path, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Tracker-Pin': trackerPin
+        },
+        body: JSON.stringify(payload)
+      });
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'Request failed');
+      return res.json();
+    }
+
+    async function unlock(pin) {
+      trackerPin = pin.trim();
+      try {
+        await apiPost('/api/verify-pin');
+        sessionStorage.setItem('smfd_pin', trackerPin);
+        pinPanel.classList.add('hidden');
+        consolePanels.classList.remove('hidden');
+        pinError.style.display = 'none';
+        loadCurrentState();
+      } catch {
+        sessionStorage.removeItem('smfd_pin');
+        pinError.style.display = 'block';
+      }
+    }
+
+    async function loadCurrentState() {
+      try {
+        const data = await fetch('/api/state').then((r) => r.json());
+        highlightStatus(data.status);
+        announcementInput.value = data.announcement || '';
+        gpsViewersEl.textContent = data.viewers ?? 0;
+      } catch {}
+    }
+
+    function highlightStatus(active) {
+      statusButtons.forEach((btn) => {
+        btn.classList.toggle('selected', btn.dataset.status === active);
+      });
+    }
+
+    pinForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      unlock(pinInput.value);
+    });
+
+    if (trackerPin) {
+      unlock(trackerPin);
+    }
+
+    // Screen Wake Lock helper
+    async function acquireWakeLock() {
+      try {
+        if ('wakeLock' in navigator) {
+          wakeLock = await navigator.wakeLock.request('screen');
+        }
+      } catch {}
+    }
+
+    function releaseWakeLock() {
+      if (wakeLock) {
+        wakeLock.release().catch(() => {});
+        wakeLock = null;
+      }
+    }
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && watchId !== null) {
+        acquireWakeLock();
+      }
+    });
+
+    async function sendCoordinates(coords, overrideStreet = null) {
+      try {
+        const res = await apiPost('/api/location', {
+          lat: coords.latitude,
+          lng: coords.longitude,
+          accuracy: coords.accuracy,
+          speed: coords.speed,
+          heading: coords.heading,
+          street: overrideStreet || undefined
+        });
+        gpsViewersEl.textContent = res.viewers ?? 0;
+        if (res.street) {
+          gpsStreetEl.textContent = `Broadcasting near: ${res.street}`;
+        }
+      } catch (err) {
+        showToast(err.message);
+      }
+    }
+
+    function stopGps() {
+      if (watchId !== null) {
+        navigator.geolocation.clearWatch(watchId);
+        watchId = null;
+      }
+      releaseWakeLock();
+      toggleGpsBtn.textContent = 'Start Broadcasting Location';
+      toggleGpsBtn.classList.remove('btn-primary');
+      toggleGpsBtn.classList.add('btn-crimson');
+      gpsStateEl.textContent = 'Paused';
+    }
+
+    toggleGpsBtn.addEventListener('click', () => {
+      if (watchId !== null) {
+        stopGps();
+        showToast('GPS broadcasting paused');
+        return;
+      }
+
+      if (!navigator.geolocation) {
+        showToast('Geolocation not supported on this device');
+        return;
+      }
+
+      stopSimulation();
+      acquireWakeLock();
+      gpsStateEl.textContent = 'Starting…';
+      toggleGpsBtn.textContent = 'Pause Broadcasting';
+      toggleGpsBtn.classList.remove('btn-crimson');
+      toggleGpsBtn.classList.add('btn-primary');
+
+      watchId = navigator.geolocation.watchPosition(
+        (pos) => {
+          const now = Date.now();
+          gpsStateEl.textContent = 'Live';
+          gpsAccEl.textContent = `±${Math.round(pos.coords.accuracy)} m`;
+          // Throttle updates to once every 3 seconds
+          if (now - lastSentAt >= 3000) {
+            lastSentAt = now;
+            sendCoordinates(pos.coords);
+          }
+        },
+        (err) => {
+          gpsStateEl.textContent = 'GPS Error';
+          showToast(err.message || 'Unable to read GPS');
+        },
+        { enableHighAccuracy: true, maximumAge: 2000, timeout: 10000 }
+      );
+    });
+
+    // Status preset buttons
+    statusButtons.forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const status = btn.dataset.status;
+        try {
+          await apiPost('/api/status', { status });
+          highlightStatus(status);
+          showToast(`Status updated: ${btn.textContent}`);
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+    });
+
+    // Announcement form
+    announcementForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      try {
+        await apiPost('/api/status', { announcement: announcementInput.value });
+        showToast('Banner updated for all families');
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+
+    // Clear trail
+    clearBtn.addEventListener('click', async () => {
+      if (!confirm('Clear the current map trail and reset status to Staging?')) return;
+      stopSimulation();
+      try {
+        await apiPost('/api/clear');
+        highlightStatus('staging');
+        gpsStreetEl.textContent = 'Trail cleared and ready for the Santa Run.';
+        showToast('Map trail cleared');
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+
+    // Dynamic Stewart Manor Loop Simulator anchored to the geocoded firehouse
+    let firehouseOrigin = { lat: 40.7195, lng: -73.6889 };
+    fetch('/api/state').then((r) => r.json()).then((d) => {
+      if (Number.isFinite(d?.firehouse?.lat) && Number.isFinite(d?.firehouse?.lng)) {
+        firehouseOrigin = { lat: d.firehouse.lat, lng: d.firehouse.lng };
+      }
+    }).catch(() => {});
+
+    function getSimRoute() {
+      const { lat, lng } = firehouseOrigin;
+      return [
+        { lat, lng, street: '120 Covert Ave (Firehouse)' },
+        { lat: lat + 0.0012, lng: lng + 0.0002 },
+        { lat: lat + 0.0022, lng: lng + 0.0004 },
+        { lat: lat + 0.0022, lng: lng + 0.0018 },
+        { lat: lat + 0.0022, lng: lng + 0.0032 },
+        { lat: lat + 0.0010, lng: lng + 0.0032 },
+        { lat: lat, lng: lng + 0.0032 },
+        { lat: lat, lng: lng + 0.0016 },
+        { lat, lng, street: '120 Covert Ave (Firehouse)' }
+      ];
+    }
+
+    function stopSimulation() {
+      if (simTimer) {
+        clearInterval(simTimer);
+        simTimer = null;
+        simBtn.textContent = 'Simulate Route';
+        gpsStateEl.textContent = 'Idle';
+      }
+    }
+
+    simBtn.addEventListener('click', async () => {
+      if (simTimer) {
+        stopSimulation();
+        showToast('Simulation stopped');
+        return;
+      }
+      stopGps();
+      await apiPost('/api/status', {
+        status: 'live',
+        announcement: 'Test mode: Santa is cruising through Stewart Manor!'
+      });
+      highlightStatus('live');
+      simBtn.textContent = 'Stop Simulation';
+      gpsStateEl.textContent = 'Simulated';
+      gpsAccEl.textContent = '±5 m';
+
+      let idx = 0;
+      const step = () => {
+        const route = getSimRoute();
+        const pt = route[idx % route.length];
+        sendCoordinates(
+          { latitude: pt.lat, longitude: pt.lng, accuracy: 5, speed: 4.5, heading: 90 },
+          pt.street
+        );
+        idx++;
+      };
+      step();
+      simTimer = setInterval(step, 2200);
+      showToast('Simulation running — open the Public Map tab!');
+    });
+  </script>
+</body>
+</html>
